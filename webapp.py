@@ -477,5 +477,17 @@ def telegram_test(body: TelegramTest, _=Depends(current_user)):
 
 # --- the React UI ------------------------------------------------------------
 
+class UIFiles(StaticFiles):
+    """The built UI. The page itself is checked with the server on every visit,
+    so the browser never keeps showing an old version after an update; the files
+    under assets/ have a new name on every build and can be kept."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if not path.startswith("assets"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 if os.path.isdir(STATIC_DIR):
-    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="ui")
+    app.mount("/", UIFiles(directory=STATIC_DIR, html=True), name="ui")

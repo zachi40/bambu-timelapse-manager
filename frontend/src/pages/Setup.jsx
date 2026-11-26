@@ -26,18 +26,19 @@ export default function Setup({ onDone }) {
     }).catch((e) => setError(e.message));
   }, []);
 
-  const patchPrinter = (index, changes) =>
-    setPrinters((list) => list.map((p, i) => (i === index ? { ...p, ...changes } : p)));
+  // Printers in the list are found by name (names are unique), so a result
+  // lands on the right row even if another printer was removed meanwhile.
+  const patchPrinter = (name, changes) =>
+    setPrinters((list) => list.map((p) => (p.name === name ? { ...p, ...changes } : p)));
 
-  const testPrinter = async (index) => {
-    const p = printers[index];
-    patchPrinter(index, { testing: true });
+  const testPrinter = async (p) => {
+    patchPrinter(p.name, { testing: true });
     try {
       const probe = await api.post('/api/printers/test',
         { ip: p.ip, access_code: p.access_code, from_config: Boolean(p.from_config) });
-      patchPrinter(index, { testing: false, probe, model: probe.model || p.model });
+      patchPrinter(p.name, { testing: false, probe, model: probe.model || p.model });
     } catch (err) {
-      patchPrinter(index, { testing: false, probe: { mqtt: false, ftp: false, mqtt_error: err.message } });
+      patchPrinter(p.name, { testing: false, probe: { mqtt: false, ftp: false, mqtt_error: err.message } });
     }
   };
 
@@ -45,8 +46,11 @@ export default function Setup({ onDone }) {
     e.preventDefault();
     const name = draft.name.trim();
     if (printers.some((p) => p.name === name)) return;
-    setPrinters((list) => [...list, { ...draft, name, ip: draft.ip.trim() }]);
+    const added = { ...draft, name, ip: draft.ip.trim() };
+    setPrinters((list) => [...list, added]);
     setDraft({ name: '', ip: '', access_code: '' });
+    // Check the new printer right away: connection, USB and internal storage.
+    testPrinter(added);
   };
 
   const accountError = account.password.length < 8 ? t('passwordShort')
@@ -162,7 +166,7 @@ export default function Setup({ onDone }) {
                           </div>
                         </div>
                         <div className="row">
-                          <button type="button" className="btn btn-outline btn-sm" disabled={p.testing} onClick={() => testPrinter(i)}>
+                          <button type="button" className="btn btn-outline btn-sm" disabled={p.testing} onClick={() => testPrinter(p)}>
                             {p.testing ? t('testing') : t('test')}
                           </button>
                           <button type="button" className="btn btn-danger btn-sm"
