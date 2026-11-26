@@ -1,0 +1,38 @@
+# --- Sensitive: never commit ---
+# The app's database (user, printers, encrypted access codes) and its encryption key
+data/
+secret.key
+*.db
+*.db-wal
+*.db-shm
+# Command-line config with printer access codes in clear text
+config.json
+# Environment files (may hold TLM_SECRET_KEY or tokens)
+.env
+.env.*
+
+# --- Your videos ---
+timelapse/
+*.mp4
+*.avi
+*.part
+
+# --- Local experiment tools ---
+tools/tunnel_shell.py
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# --- Frontend build ---
+frontend/node_modules/
+frontend/dist/
+
+# --- Editor and OS files ---
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
+*.log

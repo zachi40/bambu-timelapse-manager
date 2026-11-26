@@ -1,0 +1,18 @@
+{
+    "printers": [
+        {
+            "name": "p1s",
+            "ip": "192.168.1.123",
+            "access_code": "12345678",
+            "serial": "01P00A000000000"
+        },
+        {
+            "name": "printer in the backyard",
+            "ip": "192.168.1.124",
+            "access_code": "87654321",
+            "serial": "03900A000000000"
+        }
+    ],
+    "telegram_bot_token": "",
+    "telegram_channel_id": ""
+}

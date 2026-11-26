@@ -1,0 +1,12 @@
+.venv
+.idea
+.git
+__pycache__
+timelapse
+data
+config.json
+tools
+*.mp4
+*.avi
+frontend/node_modules
+frontend/dist

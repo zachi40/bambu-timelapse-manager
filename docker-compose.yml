@@ -1,0 +1,25 @@
+services:
+  timelapse:
+    build: .
+    container_name: bambu-timelapse
+    restart: unless-stopped
+    environment:
+      # Used for the dates in the file names and in the app.
+      - TZ=Asia/Jerusalem
+      # Optional: your own key for encrypting the printers' access codes. Without it
+      # the app creates a key file in ./data (secret.key). Do not change it later,
+      # or the saved access codes can no longer be read.
+      # - TLM_SECRET_KEY=write-a-long-random-text-here
+    ports:
+      # Open http://localhost:8080 (or http://<this computer's IP>:8080 from another device).
+      - "8080:8080"
+    volumes:
+      # The saved videos, one folder per printer.
+      - ./timelapse:/timelapse
+      # The app's database (user, printers, options, activity), its key and thumbnails.
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
