@@ -105,3 +105,7 @@ cd frontend && npm install && npm run dev   # UI with live reload, uses the back
 | `main.py` | Command-line tool and the watcher logic |
 | `store.py`, `service.py`, `webapp.py` | Database, background watchers, REST API |
 | `frontend/` | React UI |
+
+## License
+
+[MIT](LICENSE)

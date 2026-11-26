@@ -15,8 +15,13 @@ export function ProbeResult({ probe, compact = false }) {
       <div className="chips">
         <Badge tone={probe.mqtt ? 'ok' : 'warn'}>{probe.mqtt ? t('statusOk') : t('statusFail')}</Badge>
         <Badge tone={probe.ftp ? 'ok' : 'warn'}>
-          {probe.ftp ? t('filesOk', { n: probe.videos }) : t('filesFail')}
+          {probe.ftp
+            ? t(probe.videos_internal != null ? 'filesUsb' : 'filesOk', { n: probe.videos })
+            : t('filesFail')}
         </Badge>
+        {probe.videos_internal != null && (
+          <Badge tone="ok">{t('filesInternal', { n: probe.videos_internal })}</Badge>
+        )}
         {probe.model && !compact && <Badge>{probe.model}</Badge>}
       </div>
       {!probe.mqtt && <Notice>{probe.mqtt_error} {t('restartHint')}</Notice>}

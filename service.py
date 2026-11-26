@@ -16,7 +16,7 @@ import mqtt_watch
 import processing
 import store
 from ftp_client import FTP_ERRORS, PrinterFTP
-from tunnel_client import EXTERNAL, INTERNAL, TUNNEL_ERRORS
+from tunnel_client import EXTERNAL, INTERNAL, TUNNEL_ERRORS, PrinterTunnel
 
 log = logging.getLogger("timelapse.service")
 
@@ -358,6 +358,8 @@ class Manager:
             unit.worker.ftp_ok = probe["ftp"]
             if probe["ftp"]:
                 unit.worker.videos_on_printer = probe["videos"]
+            if probe["videos_internal"] is not None:
+                unit.worker.videos_internal = probe["videos_internal"]
 
     def import_all(self, row):
         """Copy every finished video that is on the printer into the library (like --all)."""
@@ -406,7 +408,8 @@ class Manager:
 def probe_printer(ip, access_code, timeout=8):
     """Try both connections to a printer and report what was found. Changes nothing."""
     found = {"mqtt": False, "ftp": False, "serial": None, "model": None, "state": None,
-             "timelapse": None, "videos": None, "mqtt_error": None, "ftp_error": None}
+             "timelapse": None, "videos": None, "videos_internal": None,
+             "mqtt_error": None, "ftp_error": None}
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
@@ -464,4 +467,13 @@ def probe_printer(ip, access_code, timeout=8):
             found["ftp"] = True
     except FTP_ERRORS as e:
         found["ftp_error"] = str(e)
+
+    if found["mqtt"]:
+        # Newer printers also keep videos on internal storage, which FTP does not show.
+        # Stays None on printers without the file channel (port 6000).
+        try:
+            with PrinterTunnel(ip, access_code, timeout=5) as tunnel:
+                found["videos_internal"] = len(tunnel.list_files("timelapse", INTERNAL))
+        except TUNNEL_ERRORS:
+            pass
     return found

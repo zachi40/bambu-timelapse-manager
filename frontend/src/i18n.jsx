@@ -47,6 +47,7 @@ const TEXTS = {
     // probe results
     statusOk: 'Status: connected', statusFail: 'Status: no connection',
     filesOk: 'Files: {n} videos on the printer', filesFail: 'Files: no answer',
+    filesUsb: 'USB storage: {n} videos', filesInternal: 'Internal storage: {n} videos',
     filesFailHelp: 'The file service of this printer does not answer, so the app cannot download its videos. Restart the printer, then test again.',
     timelapseOff: 'Timelapse is switched off on this printer right now. A new print makes a video only if timelapse is turned on when the print starts. Videos that are already on the printer are not affected.',
 
@@ -175,6 +176,7 @@ const TEXTS = {
 
     statusOk: 'סטטוס: מחובר', statusFail: 'סטטוס: אין חיבור',
     filesOk: 'קבצים: {n} סרטונים במדפסת', filesFail: 'קבצים: אין תשובה',
+    filesUsb: 'אחסון USB: {n} סרטונים', filesInternal: 'אחסון פנימי: {n} סרטונים',
     filesFailHelp: 'שירות הקבצים של המדפסת הזו לא עונה, ולכן האפליקציה לא יכולה להוריד את הסרטונים שלה. הפעילו את המדפסת מחדש ובדקו שוב.',
     timelapseOff: 'הטיימלפס כבוי כרגע במדפסת הזו. הדפסה חדשה יוצרת סרטון רק אם הטיימלפס מופעל כשההדפסה מתחילה. סרטונים שכבר נמצאים במדפסת לא מושפעים.',
 
