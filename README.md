@@ -54,7 +54,7 @@ the key outside the `data` folder, set `TLM_SECRET_KEY` in `docker-compose.yml` 
 first start. Anyone who has both the database and the key can read the secrets, because the
 app itself needs them to connect to the printers.
 
-## Internal storage (H2 and P2 series)
+## Internal storage
 
 Newer printers can save timelapses to their internal storage, which their file service (FTPS)
 does not show. On printers that have Bambu's own file channel (port 6000) the app also looks
