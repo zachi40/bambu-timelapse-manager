@@ -9,6 +9,11 @@ RUN npm run build
 # --- the app ---
 FROM python:3.12-slim
 
+LABEL org.opencontainers.image.title="Bambu Timelapse Manager" \
+      org.opencontainers.image.description="Saves the timelapse videos of Bambu Lab printers and shows them in a web app. Runs as one Docker container." \
+      org.opencontainers.image.source="https://github.com/zachi40/bambu-timelapse-manager" \
+      org.opencontainers.image.licenses="MIT"
+
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg tzdata \
     && rm -rf /var/lib/apt/lists/*

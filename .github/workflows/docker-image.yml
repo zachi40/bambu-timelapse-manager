@@ -33,6 +33,10 @@ jobs:
       - name: Image name and tags
         id: meta
         uses: docker/metadata-action@v5
+        # Also annotate the image index (the manifest list), which is what the
+        # registry shows as the package description.
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: index,manifest
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -40,6 +44,9 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
+          labels: |
+            org.opencontainers.image.title=Bambu Timelapse Manager
+            org.opencontainers.image.description=Saves the timelapse videos of Bambu Lab printers and shows them in a web app. Runs as one Docker container.
 
       - name: Build and publish
         uses: docker/build-push-action@v6
@@ -49,5 +56,6 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
