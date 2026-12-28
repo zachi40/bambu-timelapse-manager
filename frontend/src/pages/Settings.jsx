@@ -92,7 +92,32 @@ function ApiTokens() {
   };
 
   const copy = async () => {
-    try { await navigator.clipboard.writeText(fresh.token); setCopied(true); } catch { /* clipboard blocked */ }
+    const text = fresh.token;
+    let ok = false;
+    // navigator.clipboard exists only in a secure context (HTTPS or localhost).
+    // Over plain HTTP it is undefined, so fall back to a temporary textarea.
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(text); ok = true; } catch { /* try fallback below */ }
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch { ok = false; }
+    }
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      setError(t('copyFailed'));
+    }
   };
 
   return (
