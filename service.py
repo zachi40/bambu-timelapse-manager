@@ -13,6 +13,7 @@ import paho.mqtt.client as mqtt
 
 import main as cli
 import mqtt_watch
+import notifier
 import processing
 import store
 from ftp_client import FTP_ERRORS, PrinterFTP
@@ -21,6 +22,19 @@ from tunnel_client import EXTERNAL, INTERNAL, TUNNEL_ERRORS, PrinterTunnel
 log = logging.getLogger("timelapse.service")
 
 VIDEO_EXTENSIONS = (".mp4", ".avi")
+
+
+def notify(kind, printer=None, video_path=None, want_result=False, **data):
+    """Record an in-app notification and send it to the user's channels.
+
+    Channel delivery runs in the background unless want_result is set, in which
+    case it runs now and returns a notifier.DispatchResult (used to decide
+    whether the local video can be removed after it was sent out).
+    """
+    store.add_notification(kind, printer, **data)
+    event_type = notifier.event_for(kind, data)
+    return notifier.dispatch(event_type, kind=kind, printer=printer, data=data,
+                             video_path=video_path, sync=want_result)
 
 
 # --- activity log ------------------------------------------------------------
@@ -61,12 +75,6 @@ def current_args():
         speed=float(s["speed"]),
         keep_after_upload=s["keep_after_upload"],
     )
-
-
-def telegram_config():
-    s = store.get_settings()
-    return {"telegram_bot_token": s["telegram_bot_token"],
-            "telegram_channel_id": s["telegram_channel_id"]}
 
 
 # --- video index -------------------------------------------------------------
@@ -190,8 +198,16 @@ class ManagedWorker(cli.PrinterWorker):
         super().__init__(printer, out_dir, None, None)
 
     # Settings can change while the worker runs, so they are read on every use.
-    args = property(lambda self: current_args(), lambda self, value: None)
-    config = property(lambda self: telegram_config(), lambda self, value: None)
+    # The web app sends videos to the channels itself (see video_saved) and
+    # decides retention there, so the shared processing step neither uploads nor
+    # deletes: config is empty and keep_after_upload is forced on.
+    def _managed_args(self):
+        args = current_args()
+        args.keep_after_upload = True
+        return args
+
+    args = property(lambda self: self._managed_args(), lambda self, value: None)
+    config = property(lambda self: {}, lambda self, value: None)
 
     def printer_names(self):
         """File name -> (print name, finish time) for the videos on the printer.
@@ -258,10 +274,9 @@ class ManagedWorker(cli.PrinterWorker):
         if self.ftp_ok:
             self.videos_on_printer = len(self.snapshot)
             if before is False:
-                store.add_notification("file_access_restored", self.label)
+                notify("file_access_restored", self.label)
         elif before is not False:
-            store.add_notification("file_access_backup" if self.using_backup else "file_access_failed",
-                                   self.label)
+            notify("file_access_backup" if self.using_backup else "file_access_failed", self.label)
         if self.using_backup:
             self.videos_on_printer = len(self.snapshot)
         return self.ftp_ok
@@ -273,15 +288,26 @@ class ManagedWorker(cli.PrinterWorker):
             return
         if event.kind != mqtt_watch.COMPLETED and not self.args.save_all_events:
             # Not saved because of the options; still worth telling the user.
-            store.add_notification("print_ended", self.label, name=event.print_name, result=event.kind)
+            notify("print_ended", self.label, name=event.print_name, result=event.kind)
         else:
-            store.add_notification("video_missing", self.label, name=event.print_name, result=event.kind)
+            notify("video_missing", self.label, name=event.print_name, result=event.kind)
 
     def video_saved(self, event, path):
         self._fetched = True
-        if path:
-            index_file(path, self.label, event.print_name, event.kind, store.now_iso())
-        store.add_notification("video_saved", self.label, name=event.print_name, result=event.kind)
+        if not path:
+            notify("video_saved", self.label, name=event.print_name, result=event.kind)
+            return
+        # Send the saved video to the channels, then decide whether to keep the
+        # local copy (the "keep after upload" option).
+        keep = store.get_settings()["keep_after_upload"]
+        result = notify("video_saved", self.label, video_path=path, want_result=True,
+                        name=event.print_name, result=event.kind)
+        if not keep and result and result.video_delivered_all:
+            os.remove(path)
+            log.info("[%s] sent the video to every channel and removed the local copy: %s",
+                     self.label, os.path.basename(path))
+            return
+        index_file(path, self.label, event.print_name, event.kind, store.now_iso())
 
 
 class Manager:
@@ -353,7 +379,7 @@ class Manager:
         unit = self.units.get(row["id"])
         if unit:
             if probe["ftp"] and unit.worker.ftp_ok is False:
-                store.add_notification("file_access_restored", row["name"])
+                notify("file_access_restored", row["name"])
                 unit.worker.using_backup = False
             unit.worker.ftp_ok = probe["ftp"]
             if probe["ftp"]:
@@ -391,11 +417,11 @@ class Manager:
                     log.info("[%s] import finished: %d new videos", name, len(saved))
                 else:
                     log.error("[%s] import stopped early after %d new videos", name, len(saved))
-                store.add_notification("import_finished" if ok else "import_failed", name, count=len(saved))
+                notify("import_finished" if ok else "import_failed", name, count=len(saved))
                 unit.worker.take_snapshot()
             except Exception:
                 log.exception("[%s] import failed", name)
-                store.add_notification("import_failed", name, count=0)
+                notify("import_failed", name, count=0)
             finally:
                 self.importing.discard(row["id"])
 
