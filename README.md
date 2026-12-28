@@ -142,10 +142,34 @@ The options in Settings are the flags of the command-line tool:
 | Use an NVIDIA GPU for the conversion | off = `--no-gpu` |
 | Scale the video to 1920x1080 | `--upscale` |
 | Frame-rate factor | `--speed` |
-| Keep the video in the library after it was sent to Telegram | `--keep-after-upload` |
+| Keep the video in the library after it was sent to a channel | `--keep-after-upload` |
 | Import the videos on the printer (Printers page) | `--all` |
 
 Printers that already make small `.mp4` files (H2, X1 and P2 series) do not need the conversion.
+
+## Notifications
+
+Under **Settings → Notification channels** you can send print events to as many channels as you
+like, and choose which events each one receives. Channel types:
+
+| Type | Sends | Can include the video? |
+|---|---|---|
+| **Email** | SMTP (host, port, STARTTLS/SSL, user, password, from/to) | Yes, attached if under ~20 MB |
+| **Telegram** | a bot message to a chat or channel | Yes, uploaded if under ~49 MB |
+| **WhatsApp** | Meta WhatsApp Cloud API (phone-number ID + access token) | No — text only |
+| **Webhook** | an HTTP request with a JSON body and your own custom headers | No — the body names the file |
+
+Events you can route per channel: **completed prints**, **failed or cancelled prints**,
+**problems** (file-access or import errors) and **import finished**. Turn on *Attach the
+timelapse video* to have that channel carry the file where its type supports it.
+
+Secrets (passwords, tokens, webhook header values) are stored encrypted and are never sent back
+to the browser; leave a secret field empty when editing to keep the saved value. Each channel
+has a **Send test** button. When *Keep the video after it was sent* is off, a saved video is
+removed locally only after it reached every channel set to include it.
+
+WhatsApp note: the Cloud API sends text only and, outside a 24-hour window, may require an
+approved message template to reach you.
 
 ## Command-line tool
 
@@ -169,7 +193,8 @@ cd frontend && npm install && npm run dev   # UI with live reload, uses the back
 
 | File | Role |
 |---|---|
-| `ftp_client.py`, `tunnel_client.py`, `mqtt_watch.py`, `processing.py` | Printer file access (FTPS and port 6000), print events, ffmpeg and Telegram |
+| `ftp_client.py`, `tunnel_client.py`, `mqtt_watch.py`, `processing.py` | Printer file access (FTPS and port 6000), print events, ffmpeg conversion |
+| `notifier.py` | Delivers events to the channels (email, Telegram, WhatsApp, webhooks) |
 | `main.py` | Command-line tool and the watcher logic |
 | `store.py`, `service.py`, `webapp.py` | Database, background watchers, REST API |
 | `mcp_server.py`, `requirements-mcp.txt` | MCP server for AI agents (runs on the agent's machine, talks to the API) |

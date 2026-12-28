@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS api_tokens (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL,
     prefix TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT);
+CREATE TABLE IF NOT EXISTS channels (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL,
+    events TEXT NOT NULL, include_video INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS printers (
     id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, ip TEXT NOT NULL,
@@ -85,6 +90,7 @@ def init():
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
         rewritten = _encrypt_existing(conn)
+        _migrate_telegram_channel(conn)
     if rewritten:
         # SQLite keeps old row contents in unused pages and in the write-ahead
         # log; rebuild the file so the clear text is really gone from the disk.
@@ -279,6 +285,149 @@ def api_token_user(token):
             return None
         conn.execute("UPDATE api_tokens SET last_used_at = ? WHERE id = ?", (now_iso(), row["id"]))
     return {"id": None, "username": f"token:{row['name']}", "token_id": row["id"]}
+
+
+# --- notification channels ---------------------------------------------------
+# Where events are delivered: email (SMTP), Telegram, WhatsApp (Meta Cloud API)
+# and webhooks. Each channel's config is stored as one encrypted JSON blob,
+# because it holds secrets (passwords, tokens, webhook header values).
+
+CHANNEL_TYPES = ("email", "telegram", "whatsapp", "webhook")
+EVENT_TYPES = ("completed", "failed", "alert", "import")
+
+# Secret fields per channel type, hidden from the browser and kept on update
+# when sent back empty. "headers" is the webhook's list of {name, value}.
+CHANNEL_SECRETS = {
+    "email": ("password",),
+    "telegram": ("bot_token",),
+    "whatsapp": ("access_token",),
+    "webhook": ("headers",),
+}
+
+
+def _mask_channel_config(ctype, config):
+    """Config as the browser may see it: secret values removed, only a flag that one is set."""
+    out = dict(config)
+    for field in CHANNEL_SECRETS.get(ctype, ()):
+        if field == "headers":
+            out["headers"] = [{"name": h.get("name", ""), "value": "",
+                               "value_set": bool(h.get("value"))}
+                              for h in config.get("headers", [])]
+        else:
+            out[field + "_set"] = bool(config.get(field))
+            out[field] = ""
+    return out
+
+
+def _merge_channel_secrets(ctype, new_config, old_config):
+    """On update, a blank secret means 'keep the stored one'."""
+    out = dict(new_config)
+    old_config = old_config or {}
+    for field in CHANNEL_SECRETS.get(ctype, ()):
+        if field == "headers":
+            old_by_name = {h.get("name"): h.get("value", "") for h in old_config.get("headers", [])}
+            merged = []
+            for h in new_config.get("headers", []):
+                name = (h.get("name") or "").strip()
+                if not name:
+                    continue
+                value = h.get("value") or ""
+                if not value and name in old_by_name:
+                    value = old_by_name[name]
+                merged.append({"name": name, "value": value})
+            out["headers"] = merged
+        elif not new_config.get(field) and old_config.get(field):
+            out[field] = old_config[field]
+    return out
+
+
+def _channel_public(row):
+    config = json.loads(decrypt(row["config"]))
+    return {"id": row["id"], "name": row["name"], "type": row["type"],
+            "enabled": bool(row["enabled"]), "events": json.loads(row["events"]),
+            "include_video": bool(row["include_video"]), "created_at": row["created_at"],
+            "config": _mask_channel_config(row["type"], config)}
+
+
+def _channel_internal(row):
+    """A channel with its secrets in clear text, for the code that sends to it."""
+    return {"id": row["id"], "name": row["name"], "type": row["type"],
+            "enabled": bool(row["enabled"]), "events": set(json.loads(row["events"])),
+            "include_video": bool(row["include_video"]),
+            "config": json.loads(decrypt(row["config"]))}
+
+
+def add_channel(name, ctype, config, events, include_video, enabled=True):
+    blob = encrypt(json.dumps(config))
+    with db() as conn:
+        cur = conn.execute(
+            "INSERT INTO channels (name, type, enabled, config, events, include_video, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (name, ctype, int(enabled), blob, json.dumps(sorted(events)),
+             int(include_video), now_iso()))
+        return cur.lastrowid
+
+
+def update_channel(channel_id, name, config, events, include_video, enabled):
+    """Replace a channel's fields. config must already have its secrets merged and be clear text."""
+    with db() as conn:
+        conn.execute(
+            "UPDATE channels SET name = ?, enabled = ?, config = ?, events = ?, include_video = ? "
+            "WHERE id = ?",
+            (name, int(enabled), encrypt(json.dumps(config)), json.dumps(sorted(events)),
+             int(include_video), channel_id))
+
+
+def delete_channel(channel_id):
+    with db() as conn:
+        conn.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+
+
+def list_channels():
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM channels ORDER BY id").fetchall()
+    return [_channel_public(r) for r in rows]
+
+
+def get_channel_public(channel_id):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    return _channel_public(row) if row else None
+
+
+def get_channel_raw(channel_id):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM channels WHERE id = ?", (channel_id,)).fetchone()
+    return _channel_internal(row) if row else None
+
+
+def channels_for_event(event_type):
+    """Enabled channels that asked for this event type, with clear-text config."""
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM channels WHERE enabled = 1").fetchall()
+    out = []
+    for row in rows:
+        if event_type in json.loads(row["events"]):
+            out.append(_channel_internal(row))
+    return out
+
+
+def _migrate_telegram_channel(conn):
+    """One-time: turn an existing Telegram setting into a Telegram channel."""
+    if conn.execute("SELECT 1 FROM channels LIMIT 1").fetchone():
+        return
+    token_row = conn.execute("SELECT value FROM settings WHERE key = 'telegram_bot_token'").fetchone()
+    chat_row = conn.execute("SELECT value FROM settings WHERE key = 'telegram_channel_id'").fetchone()
+    token = decrypt(json.loads(token_row["value"])) if token_row else ""
+    chat_id = json.loads(chat_row["value"]) if chat_row else ""
+    if not token or not chat_id:
+        return
+    config = {"bot_token": token, "chat_id": chat_id}
+    conn.execute(
+        "INSERT INTO channels (name, type, enabled, config, events, include_video, created_at) "
+        "VALUES (?, 'telegram', 1, ?, ?, 1, ?)",
+        ("Telegram", encrypt(json.dumps(config)),
+         json.dumps(["completed", "failed"]), now_iso()))
 
 
 # --- settings ----------------------------------------------------------------

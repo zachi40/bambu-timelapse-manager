@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+import notifier
 import service
 import store
 
@@ -517,19 +518,154 @@ def put_settings(changes: dict, _=Depends(web_user)):
     return public_settings()
 
 
-class TelegramTest(BaseModel):
-    telegram_bot_token: str = Field(default="", max_length=256)  # empty = the saved token
-    telegram_channel_id: str = Field(default="", max_length=128)
+# --- notification channels ---------------------------------------------------
+
+class ChannelIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    type: str = Field(min_length=1, max_length=20)
+    enabled: bool = True
+    config: dict = {}
+    events: list[str] = []
+    include_video: bool = False
 
 
-@app.post("/api/telegram/test")
-def telegram_test(body: TelegramTest, _=Depends(web_user)):
-    """Check the token and channel typed in the form (they do not have to be saved yet)."""
-    import processing
-    token = body.telegram_bot_token.strip() or store.get_settings()["telegram_bot_token"]
-    if not token:
-        raise HTTPException(422, "A bot token is needed")
-    return processing.check_telegram(token, body.telegram_channel_id)
+class ChannelTest(ChannelIn):
+    id: Optional[int] = None
+
+
+def _check_channel_type(ctype):
+    if ctype not in store.CHANNEL_TYPES:
+        raise HTTPException(422, f"Unknown channel type: {ctype}")
+    return ctype
+
+
+def _check_events(events):
+    bad = [e for e in events if e not in store.EVENT_TYPES]
+    if bad:
+        raise HTTPException(422, f"Unknown events: {', '.join(bad)}")
+    return events
+
+
+def clean_channel_config(ctype, config):
+    """Keep only the fields of this channel type, with the right shapes."""
+    config = config or {}
+    try:
+        if ctype == "email":
+            security = config.get("security")
+            return {
+                "host": str(config.get("host", "")).strip(),
+                "port": int(config.get("port") or 587),
+                "security": security if security in ("starttls", "ssl", "none") else "starttls",
+                "username": str(config.get("username", "")).strip(),
+                "password": config.get("password", "") or "",
+                "mail_from": str(config.get("mail_from", "")).strip(),
+                "mail_to": str(config.get("mail_to", "")).strip(),
+            }
+        if ctype == "telegram":
+            return {"bot_token": config.get("bot_token", "") or "",
+                    "chat_id": str(config.get("chat_id", "")).strip()}
+        if ctype == "whatsapp":
+            return {"access_token": config.get("access_token", "") or "",
+                    "phone_number_id": str(config.get("phone_number_id", "")).strip(),
+                    "to": str(config.get("to", "")).strip()}
+        if ctype == "webhook":
+            headers = []
+            for header in config.get("headers") or []:
+                name = str(header.get("name", "")).strip()
+                if name:
+                    headers.append({"name": name, "value": header.get("value", "") or ""})
+            return {"url": str(config.get("url", "")).strip(),
+                    "method": (config.get("method") or "POST").upper(),
+                    "headers": headers}
+    except (TypeError, ValueError):
+        raise HTTPException(422, "The channel settings are not in the expected form")
+    return {}
+
+
+def validate_channel_config(ctype, config):
+    """A human message when a required field is missing, else None. config is the final, merged form."""
+    required = {
+        "email": ("host", "mail_from", "mail_to"),
+        "telegram": ("bot_token", "chat_id"),
+        "whatsapp": ("access_token", "phone_number_id", "to"),
+        "webhook": ("url",),
+    }[ctype]
+    missing = [f for f in required if not config.get(f)]
+    if missing:
+        return f"These fields are needed: {', '.join(missing)}"
+    if ctype == "webhook" and config.get("method") not in ("GET", "POST", "PUT", "PATCH"):
+        return "The webhook method must be GET, POST, PUT or PATCH"
+    return None
+
+
+@app.get("/api/channels")
+def channels_list(_=Depends(web_user)):
+    return {"channels": store.list_channels(),
+            "event_types": list(store.EVENT_TYPES),
+            "channel_types": list(store.CHANNEL_TYPES)}
+
+
+@app.post("/api/channels")
+def channel_create(body: ChannelIn, _=Depends(web_user)):
+    ctype = _check_channel_type(body.type)
+    events = _check_events(body.events)
+    config = clean_channel_config(ctype, body.config)
+    error = validate_channel_config(ctype, config)
+    if error:
+        raise HTTPException(422, error)
+    channel_id = store.add_channel(body.name.strip(), ctype, config, events,
+                                   body.include_video, body.enabled)
+    log.info("notification channel added: '%s' (%s)", body.name.strip(), ctype)
+    return store.get_channel_public(channel_id)
+
+
+@app.put("/api/channels/{channel_id}")
+def channel_update(channel_id: int, body: ChannelIn, _=Depends(web_user)):
+    existing = store.get_channel_raw(channel_id)
+    if not existing:
+        raise HTTPException(404, "Channel not found")
+    ctype = existing["type"]  # the type of a channel does not change
+    events = _check_events(body.events)
+    config = clean_channel_config(ctype, body.config)
+    config = store._merge_channel_secrets(ctype, config, existing["config"])
+    error = validate_channel_config(ctype, config)
+    if error:
+        raise HTTPException(422, error)
+    store.update_channel(channel_id, body.name.strip(), config, events,
+                         body.include_video, body.enabled)
+    log.info("notification channel changed: '%s' (%s)", body.name.strip(), ctype)
+    return store.get_channel_public(channel_id)
+
+
+@app.delete("/api/channels/{channel_id}")
+def channel_delete(channel_id: int, _=Depends(web_user)):
+    if not store.get_channel_raw(channel_id):
+        raise HTTPException(404, "Channel not found")
+    store.delete_channel(channel_id)
+    log.info("notification channel removed (id %d)", channel_id)
+    return {"ok": True}
+
+
+@app.post("/api/channels/test")
+def channel_test(body: ChannelTest, _=Depends(web_user)):
+    """Send a test message with the given settings (secrets left blank fall back to the saved ones)."""
+    ctype = _check_channel_type(body.type)
+    config = clean_channel_config(ctype, body.config)
+    if body.id is not None:
+        existing = store.get_channel_raw(body.id)
+        if existing and existing["type"] == ctype:
+            config = store._merge_channel_secrets(ctype, config, existing["config"])
+    error = validate_channel_config(ctype, config)
+    if error:
+        raise HTTPException(422, error)
+    ctx = {"event_type": "test", "kind": "test", "printer": None, "data": {},
+           "title": "\u2705 Timelapse Manager test",
+           "body": "This is a test notification from Timelapse Manager.", "video_path": None}
+    try:
+        notifier.SENDERS[ctype](config, ctx, False)
+        return {"ok": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 # --- the React UI ------------------------------------------------------------

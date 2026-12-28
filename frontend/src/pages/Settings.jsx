@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { usePrefs } from '../i18n.jsx';
 import { Field, Icon, LanguageSwitch, Notice, Toggle, formatDate } from '../ui.jsx';
 import { desktopEnabled, desktopSupported, setDesktopEnabled } from '../Notifications.jsx';
+import Channels from '../Channels.jsx';
 
 /** The three main options of the watcher; also used by the setup wizard. */
 export function WatchToggles({ settings, set }) {
@@ -91,7 +92,32 @@ function ApiTokens() {
   };
 
   const copy = async () => {
-    try { await navigator.clipboard.writeText(fresh.token); setCopied(true); } catch { /* clipboard blocked */ }
+    const text = fresh.token;
+    let ok = false;
+    // navigator.clipboard exists only in a secure context (HTTPS or localhost).
+    // Over plain HTTP it is undefined, so fall back to a temporary textarea.
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(text); ok = true; } catch { /* try fallback below */ }
+    }
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch { ok = false; }
+    }
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      setError(t('copyFailed'));
+    }
   };
 
   return (
@@ -156,7 +182,6 @@ export default function Settings({ state, onLogout, controls }) {
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false);
   const [rescanned, setRescanned] = useState(false);
-  const [telegram, setTelegram] = useState({ busy: false, result: null });
   const [desktop, setDesktop] = useState(desktopEnabled);
   const [desktopBlocked, setDesktopBlocked] = useState(false);
 
@@ -169,35 +194,7 @@ export default function Settings({ state, onLogout, controls }) {
   useEffect(() => { api.get('/api/settings').then(setSettings).catch((e) => setError(e.message)); }, []);
 
   const set = (key) => (value) => { setDirty(true); setSettings((s) => ({ ...s, [key]: value })); };
-  const setText = (key) => (e) => {
-    if (key.startsWith('telegram_')) setTelegram({ busy: false, result: null });  // old check no longer applies
-    set(key)(e.target.value);
-  };
-
-  // Checks the token and channel as typed, before they are saved.
-  const checkTelegram = async () => {
-    setTelegram({ busy: true, result: null });
-    try {
-      const result = await api.post('/api/telegram/test', {
-        telegram_bot_token: settings.telegram_bot_token,
-        telegram_channel_id: settings.telegram_channel_id,
-      });
-      setTelegram({ busy: false, result });
-    } catch (err) {
-      setTelegram({ busy: false, result: { ok: false, error: 'network', detail: err.message } });
-    }
-  };
-
-  const removeToken = async () => {
-    setError('');
-    try {
-      const saved = await api.put('/api/settings', { telegram_bot_token_clear: true });
-      setSettings((s) => ({ ...s, telegram_bot_token: '', telegram_bot_token_set: saved.telegram_bot_token_set }));
-      setTelegram({ busy: false, result: null });
-    } catch (err) {
-      setError(err.message);
-    }
-  };
+  const setText = (key) => (e) => set(key)(e.target.value);
 
   const save = async (e) => {
     e.preventDefault();
@@ -245,46 +242,8 @@ export default function Settings({ state, onLogout, controls }) {
             </div>
           </div>
 
-          <div className="stack card-divider">
-            <div className="stack-sm">
-              <h2>{t('telegram')}</h2>
-              <p className="muted">{t('telegramText')}</p>
-            </div>
-            <div className="form-grid">
-              <Field label={t('botToken')} hint={settings.telegram_bot_token_set ? t('tokenSaved') : undefined}>
-                <input className="input" type="password" autoComplete="off" dir="ltr"
-                  placeholder={settings.telegram_bot_token_set ? '••••••••••••' : undefined}
-                  value={settings.telegram_bot_token} onChange={setText('telegram_bot_token')} />
-              </Field>
-              <Field label={t('channelId')}>
-                <input className="input" dir="ltr" placeholder="@my_channel"
-                  value={settings.telegram_channel_id} onChange={setText('telegram_channel_id')} />
-              </Field>
-            </div>
-            <div className="row">
-              <button type="button" className="btn btn-outline" onClick={checkTelegram}
-                disabled={telegram.busy || !(settings.telegram_bot_token.trim() || settings.telegram_bot_token_set)}>
-                {telegram.busy ? t('testing') : t('checkConnection')}
-              </button>
-              {settings.telegram_bot_token_set && (
-                <button type="button" className="btn btn-danger" onClick={removeToken}>{t('removeToken')}</button>
-              )}
-            </div>
-            {telegram.result && (telegram.result.ok ? (
-              <Notice tone="ok">
-                {t('telegramBotOk', { bot: telegram.result.bot })}{' '}
-                {telegram.result.chat ? t('telegramChatOk', { chat: telegram.result.chat }) : t('telegramNoChat')}
-              </Notice>
-            ) : (
-              <Notice>
-                {telegram.result.bot && <>{t('telegramBotOk', { bot: telegram.result.bot })} </>}
-                {t(`telegramError_${telegram.result.error}`)}
-                {telegram.result.error === 'network' && telegram.result.detail && <> ({telegram.result.detail})</>}
-              </Notice>
-            ))}
-            <Toggle checked={settings.keep_after_upload} onChange={set('keep_after_upload')}
-              label={t('optKeep')} hint={t('optKeepHint')} flag="--keep-after-upload" />
-          </div>
+          <Toggle checked={settings.keep_after_upload} onChange={set('keep_after_upload')}
+            label={t('optKeep')} hint={t('optKeepHint')} flag="--keep-after-upload" />
 
           <div className="row card-divider">
             <button type="submit" className="btn btn-primary" disabled={!dirty}>{t('saveOptions')}</button>
@@ -295,6 +254,8 @@ export default function Settings({ state, onLogout, controls }) {
           </div>
         </form>
       )}
+
+      <Channels />
 
       <section className="card stack">
         <h2>{t('appearance')}</h2>
