@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { usePrefs } from '../i18n.jsx';
-import { Field, Icon, LanguageSwitch, Notice, Toggle } from '../ui.jsx';
+import { Field, Icon, LanguageSwitch, Notice, Toggle, formatDate } from '../ui.jsx';
 import { desktopEnabled, desktopSupported, setDesktopEnabled } from '../Notifications.jsx';
 
 /** The three main options of the watcher; also used by the setup wizard. */
@@ -53,6 +53,99 @@ function PasswordForm() {
         ? <Notice tone="ok">{message.text}</Notice>
         : <p className="error-text" role="alert">{message.text}</p>)}
     </form>
+  );
+}
+
+function ApiTokens() {
+  const { t, lang } = usePrefs();
+  const [tokens, setTokens] = useState(null);
+  const [name, setName] = useState('');
+  const [fresh, setFresh] = useState(null);   // the full token just created, shown once
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+
+  const load = () => api.get('/api/tokens').then(setTokens).catch((e) => setError(e.message));
+  useEffect(() => { load(); }, []);
+
+  const create = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!name.trim()) return;
+    try {
+      const created = await api.post('/api/tokens', { name: name.trim() });
+      setFresh(created);
+      setCopied(false);
+      setName('');
+      load();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const revoke = async (id) => {
+    if (!window.confirm(t('revokeConfirm'))) return;
+    setError('');
+    await api.del(`/api/tokens/${id}`).catch((e) => setError(e.message));
+    if (fresh && fresh.id === id) setFresh(null);
+    load();
+  };
+
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(fresh.token); setCopied(true); } catch { /* clipboard blocked */ }
+  };
+
+  return (
+    <section className="card stack">
+      <div className="stack-sm">
+        <h2>{t('apiAccess')}</h2>
+        <p className="muted">{t('apiAccessText')}</p>
+      </div>
+
+      {fresh && (
+        <Notice tone="ok">
+          <div className="stack-sm">
+            <strong>{t('tokenCreated')}: {fresh.name}</strong>
+            <code className="token-value" dir="ltr">{fresh.token}</code>
+            <div className="row">
+              <button type="button" className="btn btn-outline btn-sm" onClick={copy}>
+                <Icon name="copy" />{copied ? t('copied') : t('copy')}
+              </button>
+            </div>
+            <span className="field-hint">{t('tokenCreatedText')}</span>
+          </div>
+        </Notice>
+      )}
+
+      {tokens && tokens.length > 0 ? (
+        <ul className="token-list">
+          {tokens.map((tok) => (
+            <li key={tok.id} className="token-row">
+              <div className="token-info">
+                <span className="row" style={{ gap: 8 }}><Icon name="key" />{tok.name}</span>
+                <span className="field-hint">
+                  <span dir="ltr">{tok.prefix}…</span> · {t('tokenCreatedAt', { date: formatDate(tok.created_at, lang) })} ·{' '}
+                  {tok.last_used_at ? t('tokenLastUsed', { date: formatDate(tok.last_used_at, lang) }) : t('tokenNeverUsed')}
+                </span>
+              </div>
+              <button type="button" className="btn btn-danger btn-sm" onClick={() => revoke(tok.id)}>
+                {t('revoke')}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : tokens && <p className="muted">{t('noTokens')}</p>}
+
+      <form className="row" onSubmit={create} style={{ alignItems: 'flex-end' }}>
+        <Field label={t('tokenNameLabel')}>
+          <input className="input" value={name} maxLength={64} placeholder={t('tokenNamePlaceholder')}
+            onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <button type="submit" className="btn btn-outline" disabled={!name.trim()}>
+          <Icon name="plus" />{t('createToken')}
+        </button>
+      </form>
+      {error && <span className="error-text" role="alert">{error}</span>}
+    </section>
   );
 }
 
@@ -242,6 +335,8 @@ export default function Settings({ state, onLogout, controls }) {
           {rescanned && <span className="tone-ok" role="status">{t('rescanDone')}</span>}
         </div>
       </section>
+
+      <ApiTokens />
 
       <section className="card stack">
         <div className="spread">

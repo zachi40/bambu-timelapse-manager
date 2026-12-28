@@ -51,17 +51,41 @@ app = FastAPI(title="Timelapse Manager", lifespan=lifespan, docs_url=None, redoc
 
 # --- helpers -----------------------------------------------------------------
 
+def _bearer_token(request: Request):
+    """An API token from the Authorization: Bearer header, or the X-API-Key header."""
+    auth = request.headers.get("Authorization", "")
+    if auth[:7].lower() == "bearer ":
+        return auth[7:].strip() or None
+    return request.headers.get("X-API-Key", "").strip() or None
+
+
 def current_user(request: Request):
+    """A logged-in browser session, or a valid API token. For reading and downloading."""
     user = store.session_user(request.cookies.get(COOKIE))
-    if not user:
-        raise HTTPException(401, "Not logged in")
-    return user
+    if user:
+        return user
+    token = _bearer_token(request)
+    if token:
+        user = store.api_token_user(token)
+        if user:
+            return user
+    raise HTTPException(401, "Not logged in")
+
+
+def web_user(request: Request):
+    """A logged-in browser session only. API tokens cannot change settings or the account."""
+    user = store.session_user(request.cookies.get(COOKIE))
+    if user:
+        return user
+    if _bearer_token(request):
+        raise HTTPException(403, "This action needs a browser login, not an API token")
+    raise HTTPException(401, "Not logged in")
 
 
 def user_or_setup(request: Request):
     """Allowed for a logged-in user, and for anyone while the first-run setup is not done."""
     if store.has_user():
-        return current_user(request)
+        return web_user(request)
     return None
 
 
@@ -213,11 +237,38 @@ class PasswordChange(BaseModel):
 
 
 @app.post("/api/account/password")
-def change_password(body: PasswordChange, response: Response, user=Depends(current_user)):
+def change_password(body: PasswordChange, response: Response, user=Depends(web_user)):
     if not store.check_login(user["username"], body.current):
         raise HTTPException(422, "The current password is wrong")
     store.set_password(user["id"], body.new)
     start_session(response, user["id"])
+    return {"ok": True}
+
+
+# --- API tokens --------------------------------------------------------------
+# Keys that let other programs read the library and download videos over HTTP.
+# They are managed from the browser only; the full token is shown once.
+
+class TokenIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+@app.get("/api/tokens")
+def list_tokens(_=Depends(web_user)):
+    return store.list_api_tokens()
+
+
+@app.post("/api/tokens")
+def create_token(body: TokenIn, _=Depends(web_user)):
+    created = store.create_api_token(body.name.strip())
+    log.info("API token created: '%s'", body.name.strip())
+    return created  # includes the full token this one time
+
+
+@app.delete("/api/tokens/{token_id}")
+def revoke_token(token_id: int, _=Depends(web_user)):
+    store.delete_api_token(token_id)
+    log.info("API token revoked (id %d)", token_id)
     return {"ok": True}
 
 
@@ -254,7 +305,7 @@ def printers(_=Depends(current_user)):
 
 
 @app.post("/api/printers")
-def add_printer(body: PrinterIn, _=Depends(current_user)):
+def add_printer(body: PrinterIn, _=Depends(web_user)):
     probe = service.probe_printer(body.ip.strip(), body.access_code)
     if not probe["mqtt"] and not body.force:
         raise HTTPException(422, {"message": probe["mqtt_error"], "probe": public_probe(probe)})
@@ -276,7 +327,7 @@ class PrinterEdit(BaseModel):
 
 
 @app.put("/api/printers/{printer_id}")
-def edit_printer(printer_id: int, body: PrinterEdit, _=Depends(current_user)):
+def edit_printer(printer_id: int, body: PrinterEdit, _=Depends(web_user)):
     row = get_printer_or_404(printer_id)
     changes = {"name": body.name.strip(), "ip": body.ip.strip()}
     if body.access_code:
@@ -294,7 +345,7 @@ def edit_printer(printer_id: int, body: PrinterEdit, _=Depends(current_user)):
 
 
 @app.delete("/api/printers/{printer_id}")
-def remove_printer(printer_id: int, _=Depends(current_user)):
+def remove_printer(printer_id: int, _=Depends(web_user)):
     row = get_printer_or_404(printer_id)
     manager.stop_printer(printer_id)
     store.delete_printer(printer_id)
@@ -303,7 +354,7 @@ def remove_printer(printer_id: int, _=Depends(current_user)):
 
 
 @app.post("/api/printers/{printer_id}/import")
-def import_printer_videos(printer_id: int, _=Depends(current_user)):
+def import_printer_videos(printer_id: int, _=Depends(web_user)):
     row = get_printer_or_404(printer_id)
     if not manager.import_all(row):
         raise HTTPException(409, "An import is already running for this printer")
@@ -357,6 +408,12 @@ def get_video_or_404(video_id):
     return row
 
 
+@app.get("/api/videos/{video_id}")
+def video_meta(video_id: int, _=Depends(current_user)):
+    """One video's details (for API clients). The file itself is at .../file."""
+    return get_video_or_404(video_id)
+
+
 @app.get("/api/videos/{video_id}/file")
 def video_download(video_id: int, download: int = 0, _=Depends(current_user)):
     row = get_video_or_404(video_id)
@@ -378,7 +435,7 @@ def video_thumb(video_id: int, _=Depends(current_user)):
 
 
 @app.delete("/api/videos/{video_id}")
-def video_delete(video_id: int, _=Depends(current_user)):
+def video_delete(video_id: int, _=Depends(web_user)):
     row = get_video_or_404(video_id)
     service.remove_video(row)
     log.info("[%s] video deleted from the library: %s", row["printer"], os.path.basename(row["path"]))
@@ -386,7 +443,7 @@ def video_delete(video_id: int, _=Depends(current_user)):
 
 
 @app.post("/api/library/rescan")
-def rescan(_=Depends(current_user)):
+def rescan(_=Depends(web_user)):
     service.sync_library()
     return {"ok": True}
 
@@ -399,13 +456,13 @@ def notifications(limit: int = 50, _=Depends(current_user)):
 
 
 @app.post("/api/notifications/read")
-def notifications_read(_=Depends(current_user)):
+def notifications_read(_=Depends(web_user)):
     store.mark_notifications_read()
     return {"ok": True}
 
 
 @app.delete("/api/notifications")
-def notifications_clear(_=Depends(current_user)):
+def notifications_clear(_=Depends(web_user)):
     store.clear_notifications()
     return {"ok": True}
 
@@ -439,12 +496,12 @@ def clean_settings(changes):
 
 
 @app.get("/api/settings")
-def get_settings(_=Depends(current_user)):
+def get_settings(_=Depends(web_user)):
     return public_settings()
 
 
 @app.put("/api/settings")
-def put_settings(changes: dict, _=Depends(current_user)):
+def put_settings(changes: dict, _=Depends(web_user)):
     cleaned = clean_settings(changes)
     # The token is never sent to the browser, so an empty one means "keep the saved token".
     if not cleaned.get("telegram_bot_token"):
@@ -466,7 +523,7 @@ class TelegramTest(BaseModel):
 
 
 @app.post("/api/telegram/test")
-def telegram_test(body: TelegramTest, _=Depends(current_user)):
+def telegram_test(body: TelegramTest, _=Depends(web_user)):
     """Check the token and channel typed in the form (they do not have to be saved yet)."""
     import processing
     token = body.telegram_bot_token.strip() or store.get_settings()["telegram_bot_token"]

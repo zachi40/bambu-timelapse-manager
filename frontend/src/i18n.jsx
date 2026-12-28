@@ -117,6 +117,20 @@ const TEXTS = {
     flag: 'Flag',
     restartHint: 'If it still does not work, restart the printer and test again.',
 
+    // API access
+    apiAccess: 'API access',
+    apiAccessText: 'Create a token so other apps and tools can read the library and download videos over HTTP, without a browser login. Send it in the header Authorization: Bearer <token>. There is also an MCP server for AI agents — see the README.',
+    tokenNameLabel: 'What is this token for?',
+    tokenNamePlaceholder: 'For example: NAS backup script',
+    createToken: 'Create token',
+    noTokens: 'No tokens yet.',
+    tokenCreated: 'Token created',
+    tokenCreatedText: 'Copy it now — it is shown only this once. If you lose it, revoke it and create a new one.',
+    copy: 'Copy', copied: 'Copied',
+    revoke: 'Revoke', revokeConfirm: 'Revoke this token? Any app using it will stop working.',
+    tokenCreatedAt: 'Created {date}',
+    tokenLastUsed: 'Last used {date}', tokenNeverUsed: 'Not used yet',
+
     // notifications
     notifications: 'Notifications', notificationsUnread: 'Notifications, {n} new', clearAll: 'Clear all',
     noNotifications: 'No notifications yet.',
@@ -241,6 +255,20 @@ const TEXTS = {
     rescan: 'סריקה מחדש של התיקייה', rescanDone: 'הספרייה תואמת עכשיו לתיקייה.',
     flag: 'דגל',
     restartHint: 'אם זה עדיין לא עובד, הפעילו את המדפסת מחדש ובדקו שוב.',
+
+    // API access
+    apiAccess: 'גישת API',
+    apiAccessText: 'צרו טוקן כדי שאפליקציות וכלים אחרים יוכלו לקרוא את הספרייה ולהוריד סרטונים דרך HTTP, בלי להתחבר בדפדפן. שלחו אותו בכותרת Authorization: Bearer <token>. יש גם שרת MCP לסוכני AI — ראו את ה-README.',
+    tokenNameLabel: 'למה מיועד הטוקן הזה?',
+    tokenNamePlaceholder: 'לדוגמה: סקריפט גיבוי ל-NAS',
+    createToken: 'יצירת טוקן',
+    noTokens: 'אין עדיין טוקנים.',
+    tokenCreated: 'הטוקן נוצר',
+    tokenCreatedText: 'העתיקו אותו עכשיו — הוא מוצג רק הפעם הזו. אם איבדתם אותו, בטלו אותו וצרו חדש.',
+    copy: 'העתקה', copied: 'הועתק',
+    revoke: 'ביטול', revokeConfirm: 'לבטל את הטוקן הזה? כל אפליקציה שמשתמשת בו תפסיק לעבוד.',
+    tokenCreatedAt: 'נוצר {date}',
+    tokenLastUsed: 'שימוש אחרון {date}', tokenNeverUsed: 'עדיין לא בשימוש',
 
     notifications: 'התראות', notificationsUnread: 'התראות, {n} חדשות', clearAll: 'ניקוי הכול',
     noNotifications: 'אין עדיין התראות.',

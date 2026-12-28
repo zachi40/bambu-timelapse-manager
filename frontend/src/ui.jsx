@@ -21,6 +21,8 @@ const PATHS = {
   trash: <path d="M5 7h14M10 7V4h4v3m-7 0 1 13h8l1-13" />,
   logout: <path d="M10 5H5v14h5m4-3 4-4-4-4m4 4H9" />,
   bell: <path d="M6 16v-5a6 6 0 1 1 12 0v5l2 2H4l2-2Zm4 5a2 2 0 0 0 4 0" />,
+  key: <><circle cx="7.5" cy="12" r="3.5" /><path d="M11 12h10m-3.5 0v3m-3-3v2.5" /></>,
+  copy: <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h8" /></>,
 };
 
 export function Icon({ name, size = 18, strokeWidth = 1.8 }) {

@@ -62,6 +62,74 @@ there: the printer card shows how many videos are on USB and on internal storage
 are saved from either place, and Import copies both. The app does not delete videos from the
 internal storage. The same channel is the backup when FTPS does not answer.
 
+## Taking the files to other apps
+
+Other programs can read the library and copy the videos out, over HTTP, without a browser
+login. This is meant for a backup script, another media manager, or an AI agent that fetches
+the files to a different system.
+
+### 1. Create an access token
+
+In the app, open **Settings → API access**, give the token a name and create it. The full
+token is shown **once** — copy it then. You can revoke it at any time, which stops every app
+that uses it.
+
+### 2. Call the API with the token
+
+Send the token in the `Authorization` header. The caller downloads the bytes and writes them
+wherever it wants.
+
+```bash
+TOKEN=tlm_xxxxxxxx
+BASE=http://localhost:8080
+
+# List the videos (JSON). Filters: q, printer, result, sort, limit, offset.
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/videos?limit=5"
+
+# One video's details
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/videos/42"
+
+# Download one video file
+curl -H "Authorization: Bearer $TOKEN" -OJ "$BASE/api/videos/42/file?download=1"
+
+# Download many as one ZIP (by ids, or by the same filters as the list)
+curl -H "Authorization: Bearer $TOKEN" "$BASE/api/videos/zip?printer=P2S" -o timelapses.zip
+```
+
+A token can read the library and download files. It **cannot** change settings, manage
+printers, delete videos or change the account — those need a browser login.
+
+### 3. MCP server (for AI agents)
+
+`mcp_server.py` is a small [MCP](https://modelcontextprotocol.io) server so an AI agent (Claude
+Desktop, Claude Code, or any MCP client) can browse the library and copy files to the machine
+it runs on. It talks to the API above, so it needs the token and the manager's URL. It usually
+runs **on the agent's machine**, not in the manager's container.
+
+```bash
+pip install -r requirements-mcp.txt
+TLM_URL=http://192.168.1.5:8080 TLM_TOKEN=tlm_xxxxxxxx python mcp_server.py
+```
+
+Example entry for a client that launches MCP servers itself (e.g. Claude Desktop's
+`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "bambu-timelapse": {
+      "command": "python",
+      "args": ["/path/to/mcp_server.py"],
+      "env": { "TLM_URL": "http://192.168.1.5:8080", "TLM_TOKEN": "tlm_xxxxxxxx" }
+    }
+  }
+}
+```
+
+It exposes these tools: `list_printers`, `list_timelapses`, `get_timelapse`,
+`download_timelapse` (copy one file to a path) and `download_matching` (copy every video that
+matches a filter into a folder).
+
 ## Options
 
 The options in Settings are the flags of the command-line tool:
@@ -104,6 +172,7 @@ cd frontend && npm install && npm run dev   # UI with live reload, uses the back
 | `ftp_client.py`, `tunnel_client.py`, `mqtt_watch.py`, `processing.py` | Printer file access (FTPS and port 6000), print events, ffmpeg and Telegram |
 | `main.py` | Command-line tool and the watcher logic |
 | `store.py`, `service.py`, `webapp.py` | Database, background watchers, REST API |
+| `mcp_server.py`, `requirements-mcp.txt` | MCP server for AI agents (runs on the agent's machine, talks to the API) |
 | `frontend/` | React UI |
 
 ## License

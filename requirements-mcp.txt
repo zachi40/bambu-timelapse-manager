@@ -1,0 +1,4 @@
+# Dependencies for the MCP server (mcp_server.py), which runs wherever your AI
+# agent runs (e.g. next to Claude Desktop) and talks to the manager's HTTP API.
+# The manager itself (requirements.txt) does not need these.
+mcp>=1.2
