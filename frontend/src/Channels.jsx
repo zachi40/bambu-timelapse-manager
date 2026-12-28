@@ -27,7 +27,7 @@ const TYPE_FIELDS = {
     { key: 'to', label: 'waTo', hint: 'waToHint' },
   ],
   webhook: [
-    { key: 'url', label: 'webhookUrl' },
+    { key: 'url', label: 'webhookUrl', wide: true },
     { key: 'method', label: 'webhookMethod', type: 'select', options: ['POST', 'GET', 'PUT', 'PATCH'] },
   ],
 };
@@ -134,7 +134,8 @@ function ChannelForm({ channel, types, onClose, onSaved }) {
                   onChange={(e) => setName(e.target.value)} />
               </Field>
               {TYPE_FIELDS[type].map((f) => (
-                <Field key={f.key} label={t(f.label)} hint={f.hint ? t(f.hint)
+                <Field key={f.key} label={t(f.label)} className={f.wide ? 'field-full' : undefined}
+                  hint={f.hint ? t(f.hint)
                   : (f.secret && config[`${f.key}_set`] ? t('secretSaved') : undefined)}>
                   {f.type === 'select' ? (
                     <select className="select" value={config[f.key]} onChange={(e) => setField(f.key)(e.target.value)}>

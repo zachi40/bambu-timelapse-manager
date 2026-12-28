@@ -36,9 +36,9 @@ export function Icon({ name, size = 18, strokeWidth = 1.8 }) {
 
 // --- small building blocks -------------------------------------------------------
 
-export function Field({ label, hint, children }) {
+export function Field({ label, hint, children, className }) {
   return (
-    <label className="field">
+    <label className={`field${className ? ` ${className}` : ''}`}>
       <span className="field-label">{label}</span>
       {children}
       {hint && <span className="field-hint">{hint}</span>}
@@ -79,12 +79,17 @@ export function Notice({ tone = 'warn', children }) {
 export function Modal({ title, onClose, children, wide }) {
   const { t } = usePrefs();
   const ref = useRef(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  // Run once on mount: focus the dialog and wire Escape. onClose is read
+  // through a ref so a new onClose each parent render does not re-run this
+  // effect (which would steal focus from the field being typed in).
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e) => { if (e.key === 'Escape') onCloseRef.current(); };
     document.addEventListener('keydown', onKey);
     ref.current?.focus();
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, []);
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className={`modal${wide ? ' modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}
