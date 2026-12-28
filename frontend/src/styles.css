@@ -144,6 +144,7 @@ button, input, select { font: inherit; color: inherit; }
 .input-search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--ink); }
 .input-search:focus-within { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; align-items: end; }
+.form-grid > .field-full { grid-column: 1 / -1; }
 
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; background: var(--surface); }
 .seg button { min-width: 44px; height: 36px; border: 0; background: transparent; cursor: pointer; }
