@@ -21,7 +21,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY main.py ftp_client.py mqtt_watch.py tunnel_client.py processing.py store.py service.py webapp.py ./
+COPY main.py ftp_client.py mqtt_watch.py tunnel_client.py processing.py notifier.py store.py service.py webapp.py ./
 COPY --from=ui /ui/dist ./frontend/dist
 
 ENV PYTHONUNBUFFERED=1 \
