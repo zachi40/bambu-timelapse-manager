@@ -4,3 +4,7 @@ tqdm
 fastapi>=0.115
 uvicorn>=0.30
 cryptography>=42
+# Optional database servers (SQLite, the default, needs nothing extra).
+# Imported only when TLM_DATABASE_URL points at that kind of server.
+psycopg[binary]>=3.1
+PyMySQL>=1.1
