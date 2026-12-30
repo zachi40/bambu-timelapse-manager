@@ -54,6 +54,32 @@ the key outside the `data` folder, set `TLM_SECRET_KEY` in `docker-compose.yml` 
 first start. Anyone who has both the database and the key can read the secrets, because the
 app itself needs them to connect to the printers.
 
+## Database
+
+By default the app keeps everything in a local SQLite file at `data/app.db` — nothing to set
+up. To use a shared database server instead, set `TLM_DATABASE_URL` to its connection URL
+(for example in `docker-compose.yml`). PostgreSQL and MySQL/MariaDB are supported:
+
+```
+TLM_DATABASE_URL=postgresql://user:password@dbhost:5432/timelapse
+TLM_DATABASE_URL=mysql://user:password@dbhost:3306/timelapse
+```
+
+The server and its database must already exist; the app creates its tables on first start.
+The same secrets rules apply — access codes and tokens are stored encrypted — so the app
+still needs `TLM_SECRET_KEY` (or the `data/secret.key` file) wherever it runs.
+
+To move the data you already have in SQLite onto a server, point `TLM_DATABASE_URL` at the
+(empty) server database and run the one-off migration, which copies every table and keeps the
+encrypted secrets as they are:
+
+```
+TLM_DATABASE_URL=postgresql://user:password@dbhost:5432/timelapse python migrate_to_server.py
+```
+
+Add `--replace` to wipe the target first. Because the secrets are copied encrypted, the target
+app must use the same `TLM_SECRET_KEY` / `secret.key` as the SQLite source.
+
 ## Internal storage
 
 Newer printers can save timelapses to their internal storage, which their file service (FTPS)
@@ -196,7 +222,9 @@ cd frontend && npm install && npm run dev   # UI with live reload, uses the back
 | `ftp_client.py`, `tunnel_client.py`, `mqtt_watch.py`, `processing.py` | Printer file access (FTPS and port 6000), print events, ffmpeg conversion |
 | `notifier.py` | Delivers events to the channels (email, Telegram, WhatsApp, webhooks) |
 | `main.py` | Command-line tool and the watcher logic |
-| `store.py`, `service.py`, `webapp.py` | Database, background watchers, REST API |
+| `db.py` | Database backend: SQLite (default), PostgreSQL or MySQL via `TLM_DATABASE_URL` |
+| `store.py`, `service.py`, `webapp.py` | Data access, background watchers, REST API |
+| `migrate_to_server.py` | One-off copy of a SQLite database onto a PostgreSQL/MySQL server |
 | `mcp_server.py`, `requirements-mcp.txt` | MCP server for AI agents (runs on the agent's machine, talks to the API) |
 | `frontend/` | React UI |
 

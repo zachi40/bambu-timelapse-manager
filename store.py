@@ -1,20 +1,24 @@
-"""SQLite storage of the web app: users, sessions, settings, printers, videos, activity.
+"""Storage of the web app: users, sessions, settings, printers, videos, activity.
+
+The data lives in a local SQLite file by default, or in a PostgreSQL or
+MySQL/MariaDB server when TLM_DATABASE_URL is set (see db.py). All SQL here is
+written once, with ``?`` placeholders, and db.py adapts it to the backend.
 
 Secrets (printer access codes, serial numbers, the Telegram bot token) are
 stored encrypted. The key comes from the TLM_SECRET_KEY environment variable,
 or from the file secret.key in the data folder, which is created on first run.
 """
 import base64
-import contextlib
 import hashlib
 import hmac
 import json
 import os
 import secrets
-import sqlite3
 from datetime import datetime
 
 from cryptography.fernet import Fernet, InvalidToken
+
+import db as dbx
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("TLM_DATA_DIR", os.path.join(_HERE, "data"))
@@ -38,47 +42,20 @@ DEFAULT_SETTINGS = {
     "telegram_channel_id": "",
 }
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sessions (
-    token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS api_tokens (
-    id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL,
-    prefix TEXT NOT NULL, created_at TEXT NOT NULL, last_used_at TEXT);
-CREATE TABLE IF NOT EXISTS channels (
-    id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
-    enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL,
-    events TEXT NOT NULL, include_video INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS printers (
-    id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, ip TEXT NOT NULL,
-    access_code TEXT NOT NULL, serial TEXT, model TEXT);
-CREATE TABLE IF NOT EXISTS videos (
-    id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, printer TEXT NOT NULL,
-    print_name TEXT NOT NULL, result TEXT NOT NULL, finished_at TEXT NOT NULL,
-    size INTEGER NOT NULL, duration REAL);
-CREATE INDEX IF NOT EXISTS videos_finished ON videos (finished_at);
-CREATE TABLE IF NOT EXISTS activity (
-    id INTEGER PRIMARY KEY, ts TEXT NOT NULL, level TEXT NOT NULL,
-    printer TEXT, message TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS notifications (
-    id INTEGER PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL,
-    printer TEXT, data TEXT NOT NULL, read INTEGER NOT NULL DEFAULT 0);
-"""
-
-
-@contextlib.contextmanager
 def db():
     """One short-lived connection per operation; safe to use from any thread."""
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    try:
-        with conn:
-            yield conn
-    finally:
-        conn.close()
+    return dbx.db(DB_PATH)
+
+
+def _rename_legacy_columns(conn):
+    """Old SQLite files used the column names 'key' and 'read', which are
+    reserved words in MySQL; bring them in line with the current schema."""
+    settings_cols = {r["name"] for r in conn.execute("PRAGMA table_info(settings)")}
+    if "key" in settings_cols and "skey" not in settings_cols:
+        conn.execute("ALTER TABLE settings RENAME COLUMN key TO skey")
+    notif_cols = {r["name"] for r in conn.execute("PRAGMA table_info(notifications)")}
+    if "read" in notif_cols and "seen" not in notif_cols:
+        conn.execute("ALTER TABLE notifications RENAME COLUMN read TO seen")
 
 
 def init():
@@ -87,13 +64,18 @@ def init():
     os.makedirs(VIDEOS_DIR, exist_ok=True)
     _cipher()  # creates the key file on first run
     with db() as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript(SCHEMA)
+        if dbx.is_sqlite:
+            conn.execute("PRAGMA journal_mode=WAL")
+        for stmt in dbx.schema_statements():
+            conn.execute(stmt)
+        if dbx.is_sqlite:
+            _rename_legacy_columns(conn)
         rewritten = _encrypt_existing(conn)
         _migrate_telegram_channel(conn)
-    if rewritten:
+    if rewritten and dbx.is_sqlite:
         # SQLite keeps old row contents in unused pages and in the write-ahead
         # log; rebuild the file so the clear text is really gone from the disk.
+        import sqlite3
         conn = sqlite3.connect(DB_PATH, timeout=15, isolation_level=None)
         try:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -161,9 +143,9 @@ def _encrypt_existing(conn):
                          (code, serial, row["id"]))
             rewritten = True
     for key in SECRET_SETTINGS:
-        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        row = conn.execute("SELECT value FROM settings WHERE skey = ?", (key,)).fetchone()
         if row and encrypt(json.loads(row["value"])) != json.loads(row["value"]):
-            conn.execute("UPDATE settings SET value = ? WHERE key = ?",
+            conn.execute("UPDATE settings SET value = ? WHERE skey = ?",
                          (json.dumps(encrypt(json.loads(row["value"]))), key))
             rewritten = True
     # Older versions wrote the serial number into the activity log.
@@ -190,9 +172,8 @@ def has_user():
 
 def create_user(username, password):
     with db() as conn:
-        cur = conn.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)",
+        return conn.insert("INSERT INTO users (username, password_hash) VALUES (?, ?)",
                            (username, _hash_password(password)))
-        return cur.lastrowid
 
 
 def check_login(username, password):
@@ -254,10 +235,10 @@ def create_api_token(name):
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     created = now_iso()
     with db() as conn:
-        cur = conn.execute(
+        new_id = conn.insert(
             "INSERT INTO api_tokens (name, token_hash, prefix, created_at) VALUES (?, ?, ?, ?)",
             (name, _token_hash(token), token[:12], created))
-    return {"id": cur.lastrowid, "name": name, "token": token, "prefix": token[:12],
+    return {"id": new_id, "name": name, "token": token, "prefix": token[:12],
             "created_at": created, "last_used_at": None}
 
 
@@ -360,12 +341,11 @@ def _channel_internal(row):
 def add_channel(name, ctype, config, events, include_video, enabled=True):
     blob = encrypt(json.dumps(config))
     with db() as conn:
-        cur = conn.execute(
+        return conn.insert(
             "INSERT INTO channels (name, type, enabled, config, events, include_video, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (name, ctype, int(enabled), blob, json.dumps(sorted(events)),
              int(include_video), now_iso()))
-        return cur.lastrowid
 
 
 def update_channel(channel_id, name, config, events, include_video, enabled):
@@ -416,8 +396,8 @@ def _migrate_telegram_channel(conn):
     """One-time: turn an existing Telegram setting into a Telegram channel."""
     if conn.execute("SELECT 1 FROM channels LIMIT 1").fetchone():
         return
-    token_row = conn.execute("SELECT value FROM settings WHERE key = 'telegram_bot_token'").fetchone()
-    chat_row = conn.execute("SELECT value FROM settings WHERE key = 'telegram_channel_id'").fetchone()
+    token_row = conn.execute("SELECT value FROM settings WHERE skey = 'telegram_bot_token'").fetchone()
+    chat_row = conn.execute("SELECT value FROM settings WHERE skey = 'telegram_channel_id'").fetchone()
     token = decrypt(json.loads(token_row["value"])) if token_row else ""
     chat_id = json.loads(chat_row["value"]) if chat_row else ""
     if not token or not chat_id:
@@ -435,9 +415,9 @@ def _migrate_telegram_channel(conn):
 def get_settings():
     settings = dict(DEFAULT_SETTINGS)
     with db() as conn:
-        for row in conn.execute("SELECT key, value FROM settings"):
-            if row["key"] in settings:
-                settings[row["key"]] = json.loads(row["value"])
+        for row in conn.execute("SELECT skey, value FROM settings"):
+            if row["skey"] in settings:
+                settings[row["skey"]] = json.loads(row["value"])
     for key in SECRET_SETTINGS:
         settings[key] = decrypt(settings[key])
     return settings
@@ -449,8 +429,8 @@ def update_settings(changes):
             if key in SECRET_SETTINGS:
                 value = encrypt(value)
             if key in DEFAULT_SETTINGS:
-                conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) "
-                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                conn.execute("INSERT INTO settings (skey, value) VALUES (?, ?)"
+                             + dbx.upsert("skey", ["value"]),
                              (key, json.dumps(value)))
 
 
@@ -469,7 +449,7 @@ def _printer(row):
 
 def list_printers():
     with db() as conn:
-        return [_printer(r) for r in conn.execute("SELECT * FROM printers ORDER BY name COLLATE NOCASE")]
+        return [_printer(r) for r in conn.execute(f"SELECT * FROM printers ORDER BY {dbx.ci('name')}")]
 
 
 def get_printer(printer_id):
@@ -480,10 +460,9 @@ def get_printer(printer_id):
 
 def add_printer(name, ip, access_code, serial=None, model=None):
     with db() as conn:
-        cur = conn.execute(
+        return conn.insert(
             "INSERT INTO printers (name, ip, access_code, serial, model) VALUES (?, ?, ?, ?, ?)",
             (name, ip, encrypt(access_code), encrypt(serial or None), model or None))
-        return cur.lastrowid
 
 
 def update_printer(printer_id, **fields):
@@ -512,9 +491,9 @@ def upsert_video(path, printer, print_name, result, finished_at, size, duration)
     with db() as conn:
         conn.execute(
             "INSERT INTO videos (path, printer, print_name, result, finished_at, size, duration) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET printer = excluded.printer, "
-            "print_name = excluded.print_name, result = excluded.result, "
-            "finished_at = excluded.finished_at, size = excluded.size, duration = excluded.duration",
+            "VALUES (?, ?, ?, ?, ?, ?, ?)"
+            + dbx.upsert("path", ["printer", "print_name", "result",
+                                  "finished_at", "size", "duration"]),
             (path, printer, print_name, result, finished_at, size, duration))
 
 
@@ -538,7 +517,7 @@ SORTS = {
     "newest": "finished_at DESC, id DESC",
     "oldest": "finished_at ASC, id ASC",
     "largest": "size DESC",
-    "name": "print_name COLLATE NOCASE ASC, finished_at DESC",
+    "name": f"{dbx.ci('print_name')} ASC, finished_at DESC",
 }
 
 
@@ -548,8 +527,10 @@ def _video_filter(q=None, printer=None, result=None, date_from=None, date_to=Non
         where.append(f"id IN ({','.join('?' * len(ids))})")
         params += ids
     if q:
-        where.append("print_name LIKE ? ESCAPE '\\'")
-        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        # LOWER() so the match is case-insensitive on every backend (SQLite's
+        # LIKE ignores case by default, but PostgreSQL's does not).
+        where.append("LOWER(print_name) LIKE ?" + dbx.LIKE_ESCAPE)
+        escaped = q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         params.append(f"%{escaped}%")
     if printer:
         where.append("printer = ?")
@@ -574,9 +555,9 @@ def query_videos(sort="newest", limit=60, offset=0, **filters):
                             (*params, limit, offset)).fetchall()
         totals = conn.execute(f"SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM videos{where}",
                               params).fetchone()
-        all_count = conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
-    return {"videos": [dict(r) for r in rows], "matching": totals["n"],
-            "matching_bytes": totals["bytes"], "total": all_count}
+        all_count = conn.execute("SELECT COUNT(*) AS n FROM videos").fetchone()["n"]
+    return {"videos": [dict(r) for r in rows], "matching": int(totals["n"]),
+            "matching_bytes": int(totals["bytes"]), "total": int(all_count)}
 
 
 def video_counts_by_printer():
@@ -589,10 +570,10 @@ def video_counts_by_printer():
 
 def add_activity(level, printer, message):
     with db() as conn:
-        cur = conn.execute("INSERT INTO activity (ts, level, printer, message) VALUES (?, ?, ?, ?)",
-                           (now_iso(), level, printer, message))
-        if cur.lastrowid % 200 == 0:
-            conn.execute("DELETE FROM activity WHERE id <= ?", (cur.lastrowid - ACTIVITY_KEEP,))
+        new_id = conn.insert("INSERT INTO activity (ts, level, printer, message) VALUES (?, ?, ?, ?)",
+                             (now_iso(), level, printer, message))
+        if new_id % 200 == 0:
+            conn.execute("DELETE FROM activity WHERE id <= ?", (new_id - ACTIVITY_KEEP,))
 
 
 def query_activity(printer=None, problems_only=False, q=None, limit=200):
@@ -603,8 +584,8 @@ def query_activity(printer=None, problems_only=False, q=None, limit=200):
     if problems_only:
         where.append("level IN ('warning', 'error')")
     if q:
-        where.append("message LIKE ?")
-        params.append(f"%{q}%")
+        where.append("LOWER(message) LIKE ?")
+        params.append(f"%{q.lower()}%")
     clause = (" WHERE " + " AND ".join(where)) if where else ""
     with db() as conn:
         rows = conn.execute(f"SELECT * FROM activity{clause} ORDER BY id DESC LIMIT ?",
@@ -618,22 +599,23 @@ def query_activity(printer=None, problems_only=False, q=None, limit=200):
 
 def add_notification(kind, printer=None, **data):
     with db() as conn:
-        cur = conn.execute("INSERT INTO notifications (ts, kind, printer, data) VALUES (?, ?, ?, ?)",
-                           (now_iso(), kind, printer, json.dumps(data)))
-        conn.execute("DELETE FROM notifications WHERE id <= ?", (cur.lastrowid - NOTIFICATIONS_KEEP,))
+        new_id = conn.insert("INSERT INTO notifications (ts, kind, printer, data) VALUES (?, ?, ?, ?)",
+                             (now_iso(), kind, printer, json.dumps(data)))
+        conn.execute("DELETE FROM notifications WHERE id <= ?", (new_id - NOTIFICATIONS_KEEP,))
 
 
 def list_notifications(limit=50):
     with db() as conn:
         rows = conn.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-        unread = conn.execute("SELECT COUNT(*) FROM notifications WHERE read = 0").fetchone()[0]
-    items = [{**dict(r), "data": json.loads(r["data"]), "read": bool(r["read"])} for r in rows]
-    return {"items": items, "unread": unread}
+        unread = conn.execute("SELECT COUNT(*) AS n FROM notifications WHERE seen = 0").fetchone()["n"]
+    items = [{"id": r["id"], "ts": r["ts"], "kind": r["kind"], "printer": r["printer"],
+              "data": json.loads(r["data"]), "read": bool(r["seen"])} for r in rows]
+    return {"items": items, "unread": int(unread)}
 
 
 def mark_notifications_read():
     with db() as conn:
-        conn.execute("UPDATE notifications SET read = 1 WHERE read = 0")
+        conn.execute("UPDATE notifications SET seen = 1 WHERE seen = 0")
 
 
 def clear_notifications():
