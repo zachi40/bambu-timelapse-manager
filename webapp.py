@@ -5,7 +5,6 @@ Run with:  uvicorn webapp:app --host 0.0.0.0 --port 8080
 import json
 import logging
 import os
-import sqlite3
 import tempfile
 import threading
 import time
@@ -20,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+import db as dbx
 import notifier
 import service
 import store
@@ -313,7 +313,7 @@ def add_printer(body: PrinterIn, _=Depends(web_user)):
     try:
         printer_id = store.add_printer(body.name.strip(), body.ip.strip(), body.access_code,
                                        probe["serial"], probe["model"] or body.model)
-    except sqlite3.IntegrityError:
+    except dbx.IntegrityError:
         raise HTTPException(409, "A printer with this name already exists")
     row = store.get_printer(printer_id)
     manager.start_printer(row)
@@ -337,7 +337,7 @@ def edit_printer(printer_id: int, body: PrinterEdit, _=Depends(web_user)):
         changes.update(serial=None, model=None)  # may be a different printer now
     try:
         store.update_printer(printer_id, **changes)
-    except sqlite3.IntegrityError:
+    except dbx.IntegrityError:
         raise HTTPException(409, "A printer with this name already exists")
     row = store.get_printer(printer_id)
     manager.restart_printer(row)
