@@ -6,6 +6,7 @@ timelapse
 data
 config.json
 tools
+docs
 *.mp4
 *.avi
 frontend/node_modules

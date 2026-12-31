@@ -3,6 +3,12 @@
 Saves the timelapse videos of Bambu Lab printers and shows them in a web app. Runs as one
 Docker container.
 
+![The video library](docs/screenshots/library.png)
+
+| Printers | Dark mode |
+|---|---|
+| ![The printers page, with a print in progress](docs/screenshots/printers.png) | ![The video library in dark mode](docs/screenshots/library-dark.png) |
+
 - Follows each printer (MQTT) and saves the timelapse when a print ends
 - Files are named `<printname>_<dd-mm-yy>_<event>`, for example `benchy_26-11-26_completed.mp4`,
   in one folder per printer
