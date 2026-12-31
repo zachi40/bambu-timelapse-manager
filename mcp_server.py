@@ -39,6 +39,7 @@ except ModuleNotFoundError:
 
 BASE_URL = os.environ.get("TLM_URL", "http://localhost:8080").rstrip("/")
 TOKEN = os.environ.get("TLM_TOKEN", "").strip()
+PAGE_SIZE = 200  # the most videos the manager's API returns in one request
 
 mcp = _Server("bambu-timelapse-manager")
 
@@ -170,14 +171,22 @@ def download_matching(dest_dir: str, query: str = "", printer: str = "", result:
     Returns the folder and a list of the files written.
     """
     os.makedirs(dest_dir, exist_ok=True)
-    listing = _request("GET", "/api/videos", {
-        "q": query, "printer": printer, "result": result,
-        "sort": "newest", "limit": max(1, min(limit, 1000)), "offset": 0,
-    })
-    written = []
-    for video in listing.get("videos", []):
-        saved = download_timelapse(video["id"], dest_dir)
-        written.append(saved["path"])
+    wanted = max(1, min(limit, 1000))
+    written, offset = [], 0
+    # The API returns at most PAGE_SIZE videos per request, so ask page by page.
+    while len(written) < wanted:
+        page = min(PAGE_SIZE, wanted - len(written))
+        listing = _request("GET", "/api/videos", {
+            "q": query, "printer": printer, "result": result, "sort": "newest",
+            "limit": page, "offset": offset,
+        })
+        videos = listing.get("videos", [])
+        for video in videos:
+            saved = download_timelapse(video["id"], dest_dir)
+            written.append(saved["path"])
+        offset += len(videos)
+        if len(videos) < page:  # that was the last page
+            break
     return {"folder": os.path.abspath(dest_dir), "count": len(written), "files": written}
 
 
