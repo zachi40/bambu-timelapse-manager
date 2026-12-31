@@ -8,32 +8,76 @@ Docker container.
   in one folder per printer
 - Web app: video library with search and filters, download one video or many as a ZIP,
   printer management, activity log, options, light and dark mode, English and Hebrew
+- Also reads the internal storage of newer printers, which their FTPS service does not show
+  (see [Internal storage](#internal-storage))
+- Notifications by email, Telegram, WhatsApp and webhooks, with the video attached where the
+  channel supports it (see [Notifications](#notifications))
+- An HTTP API with access tokens and an MCP server, so scripts and AI agents can copy the
+  videos out (see [Taking the files to other apps](#taking-the-files-to-other-apps))
+- Keeps its data in a local SQLite file, or in a PostgreSQL or MySQL/MariaDB server
+  (see [Database](#database))
 - A video is deleted from the printer only if you turn that option on, and only after the
   download was checked
 
 Based on the idea of [Yury-MonZon/timelapse_downloader](https://github.com/Yury-MonZon/timelapse_downloader).
 
+This is a community project. It is not affiliated with or endorsed by Bambu Lab.
+
+## Printers
+
+Tested with an **H2C** and a **P2S**. Other Bambu Lab printers that can be reached on the
+local network with an access code (X1, P1 and A1 series) use the same connections and should
+work, but were not tested.
+
+The app talks to the printer directly on your network: MQTT (port 8883) for print events,
+FTPS (port 990) for the files and, on newer printers, Bambu's file channel (port 6000). It
+does not use the Bambu cloud. You need the printer's IP address and its access code; both are
+on the printer screen, under Settings.
+
 ## Start
 
-```
-docker compose up -d --build
+You need Docker. Make a folder, and in it a file `docker-compose.yml`:
+
+```yaml
+services:
+  timelapse:
+    image: ghcr.io/zachi40/bambu-timelapse-manager:latest
+    container_name: bambu-timelapse
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Jerusalem   # your time zone, used for the dates in the file names
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./timelapse:/timelapse   # the saved videos, one folder per printer
+      - ./data:/data             # the database, its key and thumbnails
 ```
 
-Open <http://localhost:8080>. The first time, a setup wizard asks for:
+Then start it:
+
+```
+docker compose up -d
+```
+
+Open <http://localhost:8080> (or `http://<the computer's IP>:8080` from another device). The
+first time, a setup wizard asks for:
 
 1. **Account**: the admin user name and password
-2. **Printers**: name, IP address and access code (both are on the printer screen, under
-   Settings)
+2. **Printers**: name, IP address and access code
 3. **Saving options**: which prints to save, keep or delete on the printer, convert or not
 
-To use the ready-made image instead of building it, replace `build: .` in
-`docker-compose.yml` with:
+Finish the wizard right after the first start: until an account exists, anyone who can open
+the page can create it.
+
+To update to a newer version:
 
 ```
-image: ghcr.io/zachi40/bambu-timelapse-manager:latest
+docker compose pull
+docker compose up -d
 ```
 
-and start with `docker compose up -d`.
+To build the image yourself, clone this repository, put `build: .` in place of the `image:`
+line of its `docker-compose.yml`, and start with `docker compose up -d --build`.
 
 Data is kept in two folders next to `docker-compose.yml`:
 
@@ -42,10 +86,23 @@ Data is kept in two folders next to `docker-compose.yml`:
 | `timelapse/` | The videos, one folder per printer |
 | `data/` | The database (user, printers, options, activity), its key and thumbnails |
 
+## Security
+
+The app is made for your home network:
+
+- It serves plain HTTP, with one admin account. A wrong password is answered slowly, but there
+  is no lockout after repeated attempts.
+- **Do not forward its port to the internet.** To reach it from outside, use a VPN (for
+  example WireGuard or Tailscale), or put it behind a reverse proxy that adds HTTPS.
+- The printers use self-signed certificates, so the connections to them are encrypted but the
+  certificate cannot be verified. This is the same for every tool that talks to a printer on
+  the local network.
+
 ## Secrets
 
-The printers' access codes and serial numbers, and the Telegram bot token, are stored
-encrypted in the database. They are never sent to the browser and never written to the log.
+The printers' access codes and serial numbers, and the passwords and tokens of the notification
+channels, are stored encrypted in the database. They are never sent to the browser and never
+written to the log. Account passwords and API tokens are stored only as hashes.
 To change a printer's name, IP address or access code, use **Edit** on the Printers page.
 
 The encryption key is the file `data/secret.key`. Keep it with the database when you move or
@@ -66,19 +123,56 @@ TLM_DATABASE_URL=mysql://user:password@dbhost:3306/timelapse
 ```
 
 The server and its database must already exist; the app creates its tables on first start.
-The same secrets rules apply — access codes and tokens are stored encrypted — so the app
-still needs `TLM_SECRET_KEY` (or the `data/secret.key` file) wherever it runs.
-
-To move the data you already have in SQLite onto a server, point `TLM_DATABASE_URL` at the
-(empty) server database and run the one-off migration, which copies every table and keeps the
-encrypted secrets as they are:
+For PostgreSQL, for example:
 
 ```
-TLM_DATABASE_URL=postgresql://user:password@dbhost:5432/timelapse python migrate_to_server.py
+sudo -u postgres psql -c "CREATE USER timelapse WITH PASSWORD 'choose-a-password';"
+sudo -u postgres psql -c "CREATE DATABASE timelapse OWNER timelapse;"
 ```
 
-Add `--replace` to wipe the target first. Because the secrets are copied encrypted, the target
-app must use the same `TLM_SECRET_KEY` / `secret.key` as the SQLite source.
+Two things to know about the URL:
+
+- `dbhost` is the address of the database server as the container sees it. Inside the
+  container `localhost` is the container itself, so use the server's IP address, or the
+  service name when the database runs in the same `docker-compose.yml`.
+- Characters such as `@`, `:` and `/` in the password must be URL-encoded (`@` becomes `%40`).
+
+Keep the `./data` volume also with a database server: the encryption key (`data/secret.key`)
+and the thumbnails stay there. The same secrets rules apply — access codes and tokens are
+stored encrypted — so the app still needs `TLM_SECRET_KEY` (or the `data/secret.key` file)
+wherever it runs.
+
+### Moving from SQLite to a server
+
+The one-off migration copies every table of `data/app.db` onto the server and keeps the
+encrypted secrets as they are. It is inside the image.
+
+1. Stop the app, so the SQLite file does not change during the copy, and back up `data/`:
+
+   ```
+   docker compose stop timelapse
+   cp -a ./data ./data-backup
+   ```
+
+2. Run the migration with the URL of the server database:
+
+   ```
+   docker compose run --rm -e TLM_DATABASE_URL=postgresql://user:password@dbhost:5432/timelapse timelapse python migrate_to_server.py
+   ```
+
+   It prints how many rows it copied from each table and ends with `Done`.
+
+3. Add the same `TLM_DATABASE_URL` under `environment` in `docker-compose.yml` and start the
+   app again with `docker compose up -d`.
+
+If the app was already started once with `TLM_DATABASE_URL`, it has indexed the videos folder
+into the server database, and the migration stops with *The target already holds data*. Add
+`--replace` to the end of the command in step 2: it empties the tables on the server first.
+It does not touch the video files or the SQLite file.
+
+The SQLite file stays where it is, so to go back, remove `TLM_DATABASE_URL` and start the app
+again. Because the secrets are copied encrypted, the app must keep using the same
+`TLM_SECRET_KEY` / `secret.key` as before.
 
 ## Internal storage
 
@@ -209,9 +303,16 @@ docker compose run --rm -v ./config.json:/config/config.json:ro timelapse python
 docker compose run --rm timelapse python main.py --help
 ```
 
+Its defaults are not the ones of the web app. Without flags it **deletes each video from the
+printer** after the download was checked, and converts it with ffmpeg at `--speed 0.3`. Add
+`--do-not-delete` to keep the videos on the printer and `--no-make-streamable` to keep them
+exactly as the printer made them.
+
 ## Development
 
 ```
+git clone https://github.com/zachi40/bambu-timelapse-manager.git
+cd bambu-timelapse-manager
 pip install -r requirements.txt
 uvicorn webapp:app --port 8080          # backend, serves frontend/dist if it was built
 cd frontend && npm install && npm run dev   # UI with live reload, uses the backend on :8080
